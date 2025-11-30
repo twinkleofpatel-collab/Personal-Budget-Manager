@@ -23,7 +23,7 @@ db.serialize(() => {
     )
   `);
 
-  // User data: income + calendar
+  // User data
   db.run(`
     CREATE TABLE IF NOT EXISTS user_data (
       user_id INTEGER PRIMARY KEY,
@@ -107,9 +107,6 @@ app.post("/api/register", async (req, res) => {
     }
 
     const hashed = await bcrypt.hash(password, 10);
-    const lowerEmail = email.trim().toLowerCase();
-    const city = secCity.trim().toLowerCase();
-    const color = secColor.trim().toLowerCase();
 
     db.serialize(() => {
       db.run(
@@ -117,7 +114,15 @@ app.post("/api/register", async (req, res) => {
         INSERT INTO users (username, password_hash, first_name, last_name, email, sec_city, sec_color)
         VALUES (?, ?, ?, ?, ?, ?, ?)
       `,
-        [username.trim(), hashed, firstName.trim(), lastName.trim(), lowerEmail, city, color],
+        [
+          username.trim(),
+          hashed,
+          firstName.trim(),
+          lastName.trim(),
+          email.trim().toLowerCase(),
+          secCity.trim().toLowerCase(),
+          secColor.trim().toLowerCase(),
+        ],
         function (err) {
           if (err) {
             console.error(err);
@@ -135,10 +140,7 @@ app.post("/api/register", async (req, res) => {
             INSERT INTO user_data (user_id, income_amount, income_freq, cal_month, cal_year)
             VALUES (?, 0, 'weekly', ?, ?)
           `,
-            [userId, now.getMonth(), now.getFullYear()],
-            (err2) => {
-              if (err2) console.error(err2);
-            }
+            [userId, now.getMonth(), now.getFullYear()]
           );
 
           const stmt = db.prepare(
@@ -149,7 +151,7 @@ app.post("/api/register", async (req, res) => {
           });
           stmt.finalize();
 
-          return res.json({
+          res.json({
             success: true,
             message: "Account created. Please log in.",
           });
@@ -170,27 +172,21 @@ app.post("/api/login", (req, res) => {
     `SELECT * FROM users WHERE username = ?`,
     [username.trim()],
     async (err, user) => {
-      if (err) {
-        console.error(err);
-        return res.json({ success: false, message: "Server error." });
-      }
-      if (!user) {
+      if (err) return res.json({ success: false, message: "Server error." });
+      if (!user)
         return res.json({
           success: false,
           message: "Incorrect username or password.",
         });
-      }
 
       const match = await bcrypt.compare(password, user.password_hash);
-      if (!match) {
+      if (!match)
         return res.json({
           success: false,
           message: "Incorrect username or password.",
         });
-      }
 
       req.session.userId = user.id;
-      req.session.username = user.username;
 
       res.json({
         success: true,
@@ -208,11 +204,9 @@ app.post("/api/logout", (req, res) => {
   });
 });
 
-// Get current user + budget data
+// Get user + data
 app.get("/api/me", (req, res) => {
-  if (!req.session.userId) {
-    return res.json({ loggedIn: false });
-  }
+  if (!req.session.userId) return res.json({ loggedIn: false });
 
   const userId = req.session.userId;
 
@@ -220,44 +214,33 @@ app.get("/api/me", (req, res) => {
     `SELECT id, username, first_name, last_name, email FROM users WHERE id = ?`,
     [userId],
     (err, user) => {
-      if (err || !user) {
-        console.error(err);
-        return res.json({ loggedIn: false });
-      }
+      if (err || !user) return res.json({ loggedIn: false });
 
       db.get(
         `SELECT income_amount, income_freq, cal_month, cal_year FROM user_data WHERE user_id = ?`,
         [userId],
         (err2, dataRow) => {
-          if (err2) console.error(err2);
-
           db.all(
             `SELECT category, amount, due_day FROM bills WHERE user_id = ? ORDER BY id`,
             [userId],
             (err3, billRows) => {
-              if (err3) console.error(err3);
-
               const data = {
                 income: {
-                  amount: dataRow ? dataRow.income_amount : 0,
-                  freq: dataRow ? dataRow.income_freq : "weekly",
+                  amount: dataRow?.income_amount || 0,
+                  freq: dataRow?.income_freq || "weekly",
                 },
                 calendar: {
-                  month: dataRow ? dataRow.cal_month : 0,
-                  year: dataRow ? dataRow.cal_year : 2025,
+                  month: dataRow?.cal_month || 0,
+                  year: dataRow?.cal_year || 2025,
                 },
-                bills: (billRows || []).map((b) => ({
+                bills: billRows.map((b) => ({
                   cat: b.category,
                   amount: b.amount,
                   due: b.due_day,
                 })),
               };
 
-              res.json({
-                loggedIn: true,
-                user,
-                data,
-              });
+              res.json({ loggedIn: true, user, data });
             }
           );
         }
@@ -266,7 +249,7 @@ app.get("/api/me", (req, res) => {
   );
 });
 
-// Save budget data (bills, income, calendar)
+// Save data
 app.post("/api/save-data", requireLogin, (req, res) => {
   const userId = req.session.userId;
   const { income, calendar, bills } = req.body;
@@ -288,33 +271,24 @@ app.post("/api/save-data", requireLogin, (req, res) => {
         income?.freq || "weekly",
         calendar?.month || 0,
         calendar?.year || 2025,
-      ],
-      (err) => {
-        if (err) console.error(err);
-      }
+      ]
     );
 
-    db.run(`DELETE FROM bills WHERE user_id = ?`, [userId], (err2) => {
-      if (err2) console.error(err2);
-
+    db.run(`DELETE FROM bills WHERE user_id = ?`, [userId], () => {
       const stmt = db.prepare(
         `INSERT INTO bills (user_id, category, amount, due_day) VALUES (?, ?, ?, ?)`
       );
-      (bills || []).forEach((b) => {
-        stmt.run(userId, b.cat || "", b.amount || 0, b.due || null);
+      bills?.forEach((b) => {
+        stmt.run(userId, b.cat, b.amount, b.due);
       });
-      stmt.finalize(() => {
-        res.json({ success: true });
-      });
+      stmt.finalize(() => res.json({ success: true }));
     });
   });
 });
 
-// Reset password: verify security answers
+// Reset password: verify answers
 app.post("/api/reset-verify", (req, res) => {
   const { username, city, color } = req.body;
-  const ct = (city || "").trim().toLowerCase();
-  const cl = (color || "").trim().toLowerCase();
 
   db.get(
     `SELECT id, sec_city, sec_color FROM users WHERE username = ?`,
@@ -327,7 +301,10 @@ app.post("/api/reset-verify", (req, res) => {
         });
       }
 
-      if (user.sec_city === ct && user.sec_color === cl) {
+      if (
+        user.sec_city === city.trim().toLowerCase() &&
+        user.sec_color === color.trim().toLowerCase()
+      ) {
         req.session.resetUserId = user.id;
         return res.json({ success: true });
       } else {
@@ -340,24 +317,16 @@ app.post("/api/reset-verify", (req, res) => {
   );
 });
 
-// Reset password: set new one
+// Reset password: update
 app.post("/api/reset-password", async (req, res) => {
   const resetUserId = req.session.resetUserId;
   const { newPassword } = req.body;
 
-  if (!resetUserId) {
+  if (!resetUserId)
     return res.json({
       success: false,
       message: "Reset session not found. Please verify again.",
     });
-  }
-
-  if (!newPassword || newPassword.trim().length < 3) {
-    return res.json({
-      success: false,
-      message: "Password must be at least 3 characters.",
-    });
-  }
 
   const hashed = await bcrypt.hash(newPassword.trim(), 10);
 
@@ -383,37 +352,37 @@ app.post("/api/reset-password", async (req, res) => {
 app.post("/api/forgot-username", (req, res) => {
   const { firstName, lastName, email } = req.body;
 
-  const fn = (firstName || "").trim().toLowerCase();
-  const ln = (lastName || "").trim().toLowerCase();
-  const em = (email || "").trim().toLowerCase();
-
   db.get(
     `
     SELECT username FROM users
     WHERE LOWER(first_name) = ? AND LOWER(last_name) = ? AND LOWER(email) = ?
   `,
-    [fn, ln, em],
+    [
+      firstName.trim().toLowerCase(),
+      lastName.trim().toLowerCase(),
+      email.trim().toLowerCase(),
+    ],
     (err, row) => {
-      if (err) {
-        console.error(err);
-        return res.json({
-          success: false,
-          message: "Server error while looking up username.",
-        });
-      }
-      if (!row) {
+      if (err) return res.json({ success: false, message: "Server error." });
+      if (!row)
         return res.json({
           success: false,
           message: "No account found with that information.",
         });
-      }
+
       res.json({ success: true, username: row.username });
     }
   );
 });
 
+// --- SERVE FRONTEND FOR ANY ROUTE ---
+app.get("*", (req, res) => {
+  res.sendFile(path.join(__dirname, "public", "index.html"));
+});
+
 // --- START SERVER ---
-const PORT = 3000;
+const PORT = process.env.PORT || 3000;
 app.listen(PORT, () => {
   console.log(`Server running on http://localhost:${PORT}`);
 });
+
